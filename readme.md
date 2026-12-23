@@ -16,3 +16,12 @@
 - `启动-Gemini修复工具.cmd`：打开图形界面，自动检测当前版本是否已修复，可执行修复或恢复原版。
 - `GeminiPatchTool.ps1`：检测与补丁逻辑（修改 `main.js` 中的 `enableProxyResolver`，同步 asar 头完整性哈希与 `Gemini.exe` 内嵌头哈希）。
 - `backup/`：各版本原始 `app.asar` 和 `Gemini.exe` 的备份。
+
+***
+
+### 看看我的其他项目？
+[FontFox](https://github.com/AomiRaku/font-fox)：一个由 Rust+Tauri 驱动的 Windows 端流畅易用的字体管理器。
+
+[Halftone Factory](https://github.com/AomiRaku/Halftone-Factory)：一个半调网点图像生成器。
+
+[Litestart](https://github.com/XingYueFox/Litestart)：可定制的极简浏览器类原生起始页。
