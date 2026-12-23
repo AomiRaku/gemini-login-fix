@@ -9,6 +9,13 @@ $script:BackupDir = Join-Path $script:ToolDir 'backup'
 $script:GeminiRoot = Join-Path $env:LOCALAPPDATA 'Google\Gemini'
 $script:TargetOverrideDir = $null
 $script:ToolVersion = '1.0.0'
+$script:UpdateCheckUrl = 'https://api.github.com/repos/AomiRaku/gemini-login-fix/releases/latest'
+$script:UpdateFallbackUrl = 'https://github.com/AomiRaku/gemini-login-fix/releases/latest'
+$script:UpdateMaxRetries = 3
+$script:UpdateRetryCount = 0
+$script:UpdateRunspace = $null
+$script:UpdatePS = $null
+$script:UpdateHandle = $null
 $script:PatchPattern = 'enableProxyResolver:q7()'
 $script:PatchedMarker = 'enableProxyResolver:true'
 $script:Latin1 = [System.Text.Encoding]::GetEncoding(28591)
@@ -681,7 +688,122 @@ $timer.Interval = 3000
 $timer.Add_Tick({ try { Update-Ui } catch {} })
 $timer.Start()
 
-$form.Add_Shown({ Update-Ui; if (($null -ne $script:CurrentState) -and ($script:CurrentState.Code -eq 'noinstall')) { Prompt-ManualTarget } })
+$script:UpdateCheckScript = @'
+param($url)
+try {
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+  $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10 -Headers @{ 'User-Agent' = 'GeminiPatchTool' } -ErrorAction Stop
+  $obj = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+  return [pscustomobject]@{ Ok = $true; Tag = [string]$obj.tag_name; Url = [string]$obj.html_url; Error = '' }
+} catch {
+  $code = 0
+  try { if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } } catch {}
+  if ($code -eq 404) {
+    return [pscustomobject]@{ Ok = $true; Tag = ''; Url = ''; Error = '' }
+  }
+  return [pscustomobject]@{ Ok = $false; Tag = ''; Url = ''; Error = $_.Exception.Message }
+}
+'@
+
+function Compare-ToolVersion {
+  param([string]$RemoteTag)
+  if (-not $RemoteTag) { return $false }
+  $v = $RemoteTag.Trim()
+  if ($v -match '^[vV](.+)$') { $v = $Matches[1] }
+  try {
+    $remote = [version]$v
+    $local = [version]$script:ToolVersion
+  } catch { return $false }
+  return ($remote -gt $local)
+}
+
+function Clear-UpdateCheckRun {
+  if ($script:UpdatePS) { try { $script:UpdatePS.Dispose() } catch {} }
+  if ($script:UpdateRunspace) {
+    try { $script:UpdateRunspace.Close() } catch {}
+    try { $script:UpdateRunspace.Dispose() } catch {}
+  }
+  $script:UpdatePS = $null
+  $script:UpdateRunspace = $null
+  $script:UpdateHandle = $null
+}
+
+function Show-UpdateAvailable {
+  param([string]$Tag, [string]$Url)
+  Add-Log "检测到工具新版本：$Tag"
+  $ans = [System.Windows.Forms.MessageBox]::Show(
+    "检测到工具新版本：$Tag`r`n当前版本：v$($script:ToolVersion)`r`n`r`n是否前往下载？",
+    'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
+  if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) {
+    if (-not $Url) { $Url = $script:UpdateFallbackUrl }
+    try { Start-Process $Url } catch {}
+  }
+}
+
+function Complete-UpdateCheckFailure {
+  if ($script:UpdateRetryCount -lt $script:UpdateMaxRetries) {
+    $script:UpdateRetryCount++
+    $updateRetryTimer.Start()
+    return
+  }
+  $script:UpdateRetryCount = 0
+  Add-Log '检查更新失败。'
+  [System.Windows.Forms.MessageBox]::Show('检查更新失败。', 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+}
+
+function Complete-UpdateCheckAttempt {
+  if ($null -eq $script:UpdateHandle) { return }
+  if (-not $script:UpdateHandle.IsCompleted) { return }
+  $updatePollTimer.Stop()
+  $result = $null
+  try { $result = @($script:UpdatePS.EndInvoke($script:UpdateHandle)) | Select-Object -First 1 } catch { $result = $null }
+  Clear-UpdateCheckRun
+  if (($null -ne $result) -and [bool]$result.Ok) {
+    $tag = ([string]$result.Tag).Trim()
+    if ($tag -and (Compare-ToolVersion $tag)) {
+      Show-UpdateAvailable -Tag $tag -Url ([string]$result.Url)
+    }
+    return
+  }
+  Complete-UpdateCheckFailure
+}
+
+function Start-UpdateCheckAttempt {
+  if ($null -ne $script:UpdateHandle) { return }
+  try {
+    $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+    $rs.Open()
+    $ps = [System.Management.Automation.PowerShell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript($script:UpdateCheckScript).AddArgument($script:UpdateCheckUrl)
+    $script:UpdateRunspace = $rs
+    $script:UpdatePS = $ps
+    $script:UpdateHandle = $ps.BeginInvoke()
+    $updatePollTimer.Start()
+  } catch {
+    Clear-UpdateCheckRun
+    Complete-UpdateCheckFailure
+  }
+}
+
+function Start-UpdateCheck {
+  $script:UpdateRetryCount = 0
+  Start-UpdateCheckAttempt
+}
+
+$updatePollTimer = New-Object System.Windows.Forms.Timer
+$updatePollTimer.Interval = 200
+$updatePollTimer.Add_Tick({ try { Complete-UpdateCheckAttempt } catch {} })
+
+$updateRetryTimer = New-Object System.Windows.Forms.Timer
+$updateRetryTimer.Interval = 10000
+$updateRetryTimer.Add_Tick({ $updateRetryTimer.Stop(); try { Start-UpdateCheckAttempt } catch {} })
+
+$form.Add_Shown({
+  Update-Ui
+  if (($null -ne $script:CurrentState) -and ($script:CurrentState.Code -eq 'noinstall')) { Prompt-ManualTarget }
+  Start-UpdateCheck
+})
 $form.Add_Activated({ try { Update-Ui } catch {} })
 
 [System.Windows.Forms.Application]::Run($form)
