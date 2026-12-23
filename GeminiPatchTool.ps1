@@ -8,7 +8,7 @@ $script:ToolDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:BackupDir = Join-Path $script:ToolDir 'backup'
 $script:GeminiRoot = Join-Path $env:LOCALAPPDATA 'Google\Gemini'
 $script:TargetOverrideDir = $null
-$script:ToolVersion = '1.0.0'
+$script:ToolVersion = '1.0.1'
 $script:UpdateCheckUrl = 'https://api.github.com/repos/AomiRaku/gemini-login-fix/releases/latest'
 $script:UpdateFallbackUrl = 'https://github.com/AomiRaku/gemini-login-fix/releases/latest'
 $script:UpdateMaxRetries = 3
@@ -148,7 +148,7 @@ function Get-State {
 
     if ($hasMarker -and $mainHashOk -and $exeHashOk) {
       $r.Code = 'patched'; $r.Text = '已修复 · 登录请求经过系统代理'; $r.Color = 'ForestGreen'
-      $r.Detail = "版本 $($Target.Version)：main.js 已替换，完整性校验已同步。`r`n使用前请保持 Clash Verge 的「系统代理」开启，无需 TUN 模式。"
+      $r.Detail = '可直接使用系统代理，无需 TUN 模式。'
     } elseif ($hasMarker -and (-not ($mainHashOk -and $exeHashOk))) {
       $r.Code = 'broken'; $r.Text = '需要修复 · 完整性校验未通过'; $r.Color = 'Firebrick'
       $r.Detail = "已存在修复标记，但完整性校验未通过（main.js：$mainHashOk，Gemini.exe：$exeHashOk）。请执行修复或恢复原版。"
@@ -317,7 +317,7 @@ function Invoke-Fix {
 
   $verify = Get-State $Target
   if ($verify.Code -eq 'patched') {
-    return @{ Ok = $true; Message = "修复已完成。`r`n`r`n请重新打开 Gemini。保持 Clash Verge 的「系统代理」开启即可，无需 TUN 模式。`r`n`r`n原文件已备份至：$($script:BackupDir)" }
+    return @{ Ok = $true; Message = "修复已完成。`r`n`r`n请重新打开 Gemini。直接使用系统代理即可，无需 TUN 模式。`r`n`r`n原文件已备份至：$($script:BackupDir)" }
   }
   Restore-FromBackup $Target | Out-Null
   return @{ Ok = $false; Message = "修复后校验未通过，已恢复原始文件：$($verify.Detail)" }
@@ -343,7 +343,7 @@ function Get-SystemProxyText {
     if (($null -ne $reg) -and ($reg.ProxyEnable -eq 1) -and $reg.ProxyServer) {
       return "系统代理：已开启（$($reg.ProxyServer)）"
     }
-    return '系统代理：未开启，请在 Clash Verge 中开启'
+    return '系统代理：未开启'
   } catch {
     return '系统代理：无法读取'
   }
