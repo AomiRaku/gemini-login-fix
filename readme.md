@@ -4,10 +4,10 @@
 
 ### 快速开始
 
-- 前往 [Releases 页面](https://github.com/AomiRaku/gemini-login-fix/releases) 下载最新版本。
-- 双击运行 `启动-Gemini修复工具.cmd` （一般情况下不需要管理员权限）。工具会自动定位到 Gemini 位置并检测。
+- 点击 **[此处](https://github.com/AomiRaku/gemini-login-fix/releases/latest/download/Gemini-Login-Fix.zip)** 下载最新版本修复工具！或前往 Releases 页面手动下载。
+- 解压整个压缩包后，双击运行 `启动-Gemini修复工具.cmd` （一般情况下不需要管理员权限）。工具会自动定位到 Gemini 位置并检测。
 - 按照界面提示进行修复或恢复原版。
-- Gemini Desktop 更新后需要再次执行修复。
+- Gemini 客户端更新后需要再次执行修复。
 
 ### 文件结构
 
