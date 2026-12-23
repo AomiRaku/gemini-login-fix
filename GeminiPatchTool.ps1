@@ -7,6 +7,8 @@ $ErrorActionPreference = 'Stop'
 $script:ToolDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:BackupDir = Join-Path $script:ToolDir 'backup'
 $script:GeminiRoot = Join-Path $env:LOCALAPPDATA 'Google\Gemini'
+$script:TargetOverrideDir = $null
+$script:ToolVersion = '1.0.0'
 $script:PatchPattern = 'enableProxyResolver:q7()'
 $script:PatchedMarker = 'enableProxyResolver:true'
 $script:Latin1 = [System.Text.Encoding]::GetEncoding(28591)
@@ -39,7 +41,34 @@ public static class GeminiByteUtil {
 }
 "@
 
+function New-TargetFromDir {
+  param([string]$Dir)
+  $name = Split-Path -Leaf $Dir
+  $ver = $name
+  if ($name -match '^app-(.+)$') { $ver = $Matches[1] }
+  return @{
+    Version = $ver
+    DirName = $name
+    Dir     = $Dir
+    Asar    = Join-Path $Dir 'resources\app.asar'
+    Exe     = Join-Path $Dir 'Gemini.exe'
+  }
+}
+
+function Test-TargetDir {
+  param([string]$Dir)
+  if (-not $Dir) { return $false }
+  return (Test-Path -LiteralPath (Join-Path $Dir 'resources\app.asar')) -and
+         (Test-Path -LiteralPath (Join-Path $Dir 'Gemini.exe'))
+}
+
 function Get-TargetInfo {
+  if ($script:TargetOverrideDir) {
+    if (Test-TargetDir $script:TargetOverrideDir) {
+      return (New-TargetFromDir $script:TargetOverrideDir)
+    }
+    $script:TargetOverrideDir = $null
+  }
   if (-not (Test-Path -LiteralPath $script:GeminiRoot)) { return $null }
   $dirs = @(Get-ChildItem -LiteralPath $script:GeminiRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue | Where-Object {
     (Test-Path -LiteralPath (Join-Path $_.FullName 'resources\app.asar')) -and
@@ -183,6 +212,9 @@ function Remove-StaleBackups {
   $existing = @{}
   if (Test-Path -LiteralPath $script:GeminiRoot) {
     Get-ChildItem -LiteralPath $script:GeminiRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue | ForEach-Object { $existing[$_.Name] = $true }
+  }
+  if ($script:TargetOverrideDir) {
+    $existing[(Split-Path -Leaf $script:TargetOverrideDir)] = $true
   }
   Get-ChildItem -LiteralPath $script:BackupDir -File -ErrorAction SilentlyContinue | ForEach-Object {
     if ($_.Name -match '^(app-.+?)\.(app\.asar|Gemini\.exe)\.orig$') {
@@ -381,7 +413,7 @@ function New-Sz {
 
 $form = New-Object System.Windows.Forms.Form
 $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
-$form.Text = 'Gemini 登录修复'
+$form.Text = "Gemini 登录修复 v$($script:ToolVersion)"
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = New-Pt 560 386
 $form.FormBorderStyle = 'FixedSingle'
@@ -389,7 +421,7 @@ $form.MaximizeBox = $false
 $form.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 
 $title = New-Object System.Windows.Forms.Label
-$title.Text = 'Gemini Desktop 登录修复'
+$title.Text = "Gemini Desktop 登录修复 v$($script:ToolVersion)"
 $title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 12, [System.Drawing.FontStyle]::Bold)
 $title.AutoSize = $true
 $title.Location = New-Pt 20 15
@@ -520,6 +552,46 @@ function Update-Ui {
   $btnRestore.Enabled = $hasBackup -and (($s.Code -eq 'patched') -or ($s.Code -eq 'broken'))
 }
 
+function Select-GeminiTarget {
+  $dlg = New-Object System.Windows.Forms.OpenFileDialog
+  $dlg.Title = '请手动查找到Gemini.exe'
+  $dlg.Filter = 'Gemini.exe|Gemini.exe|可执行文件 (*.exe)|*.exe'
+  $dlg.CheckFileExists = $true
+  $dlg.Multiselect = $false
+  if (Test-Path -LiteralPath $script:GeminiRoot) { $dlg.InitialDirectory = $script:GeminiRoot }
+  while ($true) {
+    if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
+    $exe = $dlg.FileName
+    $dir = Split-Path -Parent $exe
+    if (((Split-Path -Leaf $exe) -ieq 'Gemini.exe') -and (Test-TargetDir $dir)) {
+      $script:TargetOverrideDir = $dir
+      return $true
+    }
+    [System.Windows.Forms.MessageBox]::Show(
+      "所选文件不是有效的 Gemini 安装：`r`n$exe`r`n`r`n请选择 Gemini 程序目录中的 Gemini.exe（同目录下应存在 resources\app.asar）。",
+      'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+  }
+}
+
+function Prompt-ManualTarget {
+  if ($script:Busy) { return }
+  if (($null -eq $script:CurrentState) -or ($script:CurrentState.Code -ne 'noinstall')) { return }
+  $script:Busy = $true
+  try {
+    Add-Log '请手动查找 Gemini.exe'
+    if (Select-GeminiTarget) {
+      $script:LastLoggedCode = $null
+      Update-Ui -Force -LogAction "已选择安装位置（$(Split-Path -Leaf $script:TargetOverrideDir)）"
+    } else {
+      Add-Log '已取消手动选择'
+    }
+  } catch {
+    Add-Log "无法选择安装位置：$($_.Exception.Message)"
+  } finally {
+    $script:Busy = $false
+  }
+}
+
 $btnFix.Add_Click({
   if ($script:Busy) { return }
   try {
@@ -539,6 +611,7 @@ $btnFix.Add_Click({
     [System.Windows.Forms.MessageBox]::Show($r.Message, 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, $(if ($r.Ok) { [System.Windows.Forms.MessageBoxIcon]::Information } else { [System.Windows.Forms.MessageBoxIcon]::Error })) | Out-Null
     if ($r.Ok) {
       $exe = Join-Path $script:GeminiRoot 'Gemini.exe'
+      if (-not (Test-Path -LiteralPath $exe)) { $exe = $fresh.Exe }
       if (Test-Path -LiteralPath $exe) {
         $ans = [System.Windows.Forms.MessageBox]::Show('是否立即打开 Gemini？', 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
         if ($ans -eq [System.Windows.Forms.DialogResult]::Yes) { Start-Process -FilePath $exe; Add-Log '已打开 Gemini' }
@@ -600,6 +673,7 @@ $btnRefresh.Add_Click({
     $btnRefresh.Enabled = $true
     $form.Cursor = [System.Windows.Forms.Cursors]::Default
   }
+  if (($null -ne $script:CurrentState) -and ($script:CurrentState.Code -eq 'noinstall')) { Prompt-ManualTarget }
 })
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -607,7 +681,7 @@ $timer.Interval = 3000
 $timer.Add_Tick({ try { Update-Ui } catch {} })
 $timer.Start()
 
-$form.Add_Shown({ Update-Ui })
+$form.Add_Shown({ Update-Ui; if (($null -ne $script:CurrentState) -and ($script:CurrentState.Code -eq 'noinstall')) { Prompt-ManualTarget } })
 $form.Add_Activated({ try { Update-Ui } catch {} })
 
 [System.Windows.Forms.Application]::Run($form)
