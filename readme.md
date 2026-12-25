@@ -4,6 +4,10 @@
 
 注意不是反重力！反重力最新版已经支持系统代理。
 
+### 原理
+
+Gemini 客户端基于 Electron，其 `main.js` 中的 `enableProxyResolver` 默认被设为 `q7()`，导致原生登录请求绕过系统代理。工具将其等长替换为 `true`，使登录请求经过系统代理，并同步更新 `app.asar` 头部的 `main.js` 完整性哈希与 `Gemini.exe` 内嵌的 asar 头哈希，以通过 Electron 完整性校验。
+
 ### 快速开始
 
 - 点击 **[此处](https://github.com/AomiRaku/gemini-login-fix/releases/latest/download/Gemini-Login-Fix.zip)** 下载最新版本修复工具！或前往 Releases 页面手动下载。
