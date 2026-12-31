@@ -31,7 +31,7 @@ Gemini 客户端基于 Electron，其 `main.js` 中的 `enableProxyResolver` 默
 ***
 
 ### 看看我的其他项目？
-[FontFox 字狐](https://github.com/AomiRaku/font-fox)：一个由 Rust+Tauri 驱动的 Windows 端流畅易用的字体管理器。
+[FontFox 字狐](https://github.com/AomiRaku/font-fox)：Windows 端流畅易用的字体管理与查看器，由 Rust+Tauri 驱动。
 
 [Halftone Factory 半调工厂](https://github.com/AomiRaku/Halftone-Factory)：一个半调网点图像生成器。
 
