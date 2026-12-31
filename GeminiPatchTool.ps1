@@ -6,13 +6,34 @@
 $ErrorActionPreference = 'Stop'
 $script:ToolDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:BackupDir = Join-Path $script:ToolDir 'backup'
+$script:ErrorLogPath = Join-Path $script:ToolDir 'GeminiPatchTool-error.log'
+
+trap {
+  $errMsg = ''
+  try { $errMsg = [string]$_.Exception.Message } catch {}
+  try {
+    $logLine = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $errMsg
+    if ($_.ScriptStackTrace) { $logLine += "`r`n" + $_.ScriptStackTrace }
+    Add-Content -LiteralPath $script:ErrorLogPath -Value $logLine -Encoding UTF8 -ErrorAction SilentlyContinue
+  } catch {}
+  if (-not ($Check -or $FixAutomatically)) {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+      [System.Windows.Forms.MessageBox]::Show(
+        "工具启动失败：`r`n$errMsg`r`n`r`n错误日志：`r`n$($script:ErrorLogPath)",
+        'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+    } catch {}
+  }
+  exit 1
+}
 $script:GeminiRoot = Join-Path $env:LOCALAPPDATA 'Google\Gemini'
 $script:TargetOverrideDir = $null
-$script:ToolVersion = '1.0.1'
+$script:ToolVersion = '1.0.2'
 $script:UpdateCheckUrl = 'https://api.github.com/repos/AomiRaku/gemini-login-fix/releases/latest'
 $script:UpdateFallbackUrl = 'https://github.com/AomiRaku/gemini-login-fix/releases/latest'
 $script:UpdateMaxRetries = 3
 $script:UpdateRetryCount = 0
+$script:UpdateManualCheck = $false
 $script:UpdateRunspace = $null
 $script:UpdatePS = $null
 $script:UpdateHandle = $null
@@ -20,6 +41,8 @@ $script:PatchPattern = 'enableProxyResolver:q7()'
 $script:PatchedMarker = 'enableProxyResolver:true'
 $script:Latin1 = [System.Text.Encoding]::GetEncoding(28591)
 $script:ExeHashCache = @{}
+$script:StateCacheKey = $null
+$script:StateCacheValue = $null
 
 Add-Type -TypeDefinition @"
 using System;
@@ -118,6 +141,13 @@ function Get-State {
     $r.Detail = "未找到 $($script:GeminiRoot)\app-*\resources\app.asar"
     return $r
   }
+  $cacheKey = $null
+  try {
+    $ai = Get-Item -LiteralPath $Target.Asar -ErrorAction Stop
+    $ei = Get-Item -LiteralPath $Target.Exe -ErrorAction Stop
+    $cacheKey = "$($Target.Asar)|$($ai.Length)|$($ai.LastWriteTimeUtc.Ticks)|$($Target.Exe)|$($ei.Length)|$($ei.LastWriteTimeUtc.Ticks)"
+    if (($null -ne $script:StateCacheKey) -and ($cacheKey -eq $script:StateCacheKey)) { return $script:StateCacheValue }
+  } catch { $cacheKey = $null }
   try {
     $bytes = [System.IO.File]::ReadAllBytes($Target.Asar)
     if ($bytes.Length -lt 16) { throw 'app.asar 太小' }
@@ -162,9 +192,10 @@ function Get-State {
       $r.Code = 'broken'; $r.Text = '需要修复 · 完整性校验未通过'; $r.Color = 'Firebrick'
       $r.Detail = "main.js 与完整性记录不一致。请执行修复或恢复原版。"
     } else {
-      $r.Code = 'unknown'; $r.Text = '无法识别当前版本 · 版本结构可能已变化'; $r.Color = 'DimGray'
+      $r.Code = 'unknown'; $r.Text = '无法识别当前版本Gemini · 版本结构可能已变化（Gemini 过旧或新版未适配，请检查工具和Gemini更新。若都为最新请联系开发者适配。）'; $r.Color = 'DimGray'
       $r.Detail = "未在 $($Target.DirName) 的 main.js 中找到受支持的配置项。Gemini 可能已更新代码结构。"
     }
+    if ($cacheKey) { $script:StateCacheKey = $cacheKey; $script:StateCacheValue = $r }
   } catch {
     $r.Code = 'error'; $r.Text = '无法读取应用信息'; $r.Color = 'Firebrick'
     $r.Detail = $_.Exception.Message
@@ -378,6 +409,82 @@ if ($FixAutomatically) {
   if ($r.Ok) { exit 0 } else { exit 1 }
 }
 
+$script:InstanceMutex = $null
+$mutexCreated = $false
+try {
+  $script:InstanceMutex = New-Object System.Threading.Mutex($true, 'Local\GeminiLoginFixTool_GUI', [ref]$mutexCreated)
+} catch {
+  $mutexCreated = $true
+}
+if (-not $mutexCreated) {
+  try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class GeminiWindowUtil {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  public static IntPtr FindByTitlePrefix(string prefix) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      StringBuilder sb = new StringBuilder(512);
+      if (GetWindowText(h, sb, sb.Capacity) > 0 && sb.ToString().StartsWith(prefix, StringComparison.Ordinal)) {
+        found = h;
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static bool Activate(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return false;
+    if (IsIconic(hWnd)) ShowWindowAsync(hWnd, 9);
+    else ShowWindowAsync(hWnd, 5);
+    IntPtr fg = GetForegroundWindow();
+    uint fgPid;
+    uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out fgPid) : 0;
+    uint targetPid;
+    uint targetThread = GetWindowThreadProcessId(hWnd, out targetPid);
+    uint currentThread = GetCurrentThreadId();
+    bool attachedFg = false;
+    bool attachedTarget = false;
+    if (fgThread != 0 && fgThread != currentThread) attachedFg = AttachThreadInput(currentThread, fgThread, true);
+    if (targetThread != 0 && targetThread != currentThread && targetThread != fgThread) attachedTarget = AttachThreadInput(currentThread, targetThread, true);
+    try {
+      keybd_event(0x12, 0, 0, UIntPtr.Zero);
+      keybd_event(0x12, 0, 2, UIntPtr.Zero);
+      BringWindowToTop(hWnd);
+      SetWindowPos(hWnd, new IntPtr(-1), 0, 0, 0, 0, 0x0003);
+      SetWindowPos(hWnd, new IntPtr(-2), 0, 0, 0, 0, 0x0003);
+      SetForegroundWindow(hWnd);
+    } finally {
+      if (attachedTarget) AttachThreadInput(currentThread, targetThread, false);
+      if (attachedFg) AttachThreadInput(currentThread, fgThread, false);
+    }
+    return GetForegroundWindow() == hWnd;
+  }
+}
+"@
+    $existing = [GeminiWindowUtil]::FindByTitlePrefix('Gemini 登录修复 v')
+    if ($existing -ne [IntPtr]::Zero) { [void][GeminiWindowUtil]::Activate($existing) }
+  } catch {}
+  exit 0
+}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch {}
@@ -446,13 +553,13 @@ $form.Controls.Add($lblProxy)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Location = New-Pt 20 108
-$lblStatus.Size = New-Sz 520 30
+$lblStatus.Size = New-Sz 520 46
 $lblStatus.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($lblStatus)
 
 $txtDetail = New-Object System.Windows.Forms.TextBox
-$txtDetail.Location = New-Pt 22 146
-$txtDetail.Size = New-Sz 516 90
+$txtDetail.Location = New-Pt 22 158
+$txtDetail.Size = New-Sz 516 78
 $txtDetail.Multiline = $true
 $txtDetail.ReadOnly = $true
 $txtDetail.BackColor = [System.Drawing.Color]::White
@@ -505,9 +612,20 @@ $linkRepo.ActiveLinkColor = [System.Drawing.Color]::FromArgb(0, 80, 160)
 $linkRepo.Add_LinkClicked({ try { Start-Process 'https://github.com/AomiRaku/gemini-login-fix' } catch {} })
 $form.Controls.Add($linkRepo)
 
+$linkUpdate = New-Object System.Windows.Forms.LinkLabel
+$linkUpdate.Text = '检查更新'
+$linkUpdate.Location = New-Pt 440 18
+$linkUpdate.Size = New-Sz 100 22
+$linkUpdate.TextAlign = 'MiddleRight'
+$linkUpdate.LinkColor = [System.Drawing.Color]::FromArgb(0, 102, 204)
+$linkUpdate.ActiveLinkColor = [System.Drawing.Color]::FromArgb(0, 80, 160)
+$linkUpdate.DisabledLinkColor = [System.Drawing.Color]::Gray
+$form.Controls.Add($linkUpdate)
+
 $script:CurrentTarget = $null
 $script:CurrentState = $null
 $script:Busy = $false
+$script:InitialDetectionDone = $false
 $script:LastLoggedCode = $null
 $script:SessionLog = New-Object System.Collections.Generic.List[string]
 
@@ -524,8 +642,13 @@ function Add-Log {
 
 function Update-Ui {
   param([switch]$Force, [string]$LogAction = '')
+  if ((-not $script:InitialDetectionDone) -and (-not $Force)) { return }
   if ($script:Busy -and (-not $Force)) { return }
-  if ($Force) { $script:ExeHashCache.Clear() }
+  if ($Force) {
+    $script:ExeHashCache.Clear()
+    $script:StateCacheKey = $null
+    $script:StateCacheValue = $null
+  }
   $t = Get-TargetInfo
   $s = Get-State $t
   $script:CurrentTarget = $t
@@ -540,7 +663,7 @@ function Update-Ui {
   }
   $script:LastLoggedCode = $stateCode
   if ($null -eq $t) {
-    $lblVersion.Text = '当前版本：未找到'
+    $lblVersion.Text = 'Gemini 版本：未找到 Gemini'
     $lblProxy.Text = Get-SystemProxyText
     $lblStatus.Text = $s.Text
     $lblStatus.ForeColor = [System.Drawing.Color]::Firebrick
@@ -548,7 +671,7 @@ function Update-Ui {
     $btnRestore.Enabled = $false
     return
   }
-  $lblVersion.Text = "当前版本：$($t.DirName)"
+  $lblVersion.Text = "Gemini 版本：$($t.DirName)"
   $lblProxy.Text = Get-SystemProxyText
   $lblStatus.Text = $s.Text
   try { $lblStatus.ForeColor = [System.Drawing.Color]::FromName($s.Color) } catch { $lblStatus.ForeColor = [System.Drawing.Color]::Black }
@@ -686,7 +809,6 @@ $btnRefresh.Add_Click({
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 3000
 $timer.Add_Tick({ try { Update-Ui } catch {} })
-$timer.Start()
 
 $script:UpdateCheckScript = @'
 param($url)
@@ -741,6 +863,15 @@ function Show-UpdateAvailable {
 }
 
 function Complete-UpdateCheckFailure {
+  if ($script:UpdateManualCheck) {
+    $script:UpdateManualCheck = $false
+    $script:UpdateRetryCount = 0
+    $updateRetryTimer.Stop()
+    $linkUpdate.Enabled = $true
+    Add-Log '检查更新失败。'
+    [System.Windows.Forms.MessageBox]::Show('检查更新失败。', 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+    return
+  }
   if ($script:UpdateRetryCount -lt $script:UpdateMaxRetries) {
     $script:UpdateRetryCount++
     $updateRetryTimer.Start()
@@ -762,7 +893,17 @@ function Complete-UpdateCheckAttempt {
     $tag = ([string]$result.Tag).Trim()
     if ($tag -and (Compare-ToolVersion $tag)) {
       Show-UpdateAvailable -Tag $tag -Url ([string]$result.Url)
+    } elseif ($script:UpdateManualCheck) {
+      if ($tag) {
+        Add-Log '检查更新：当前已是最新版本'
+        [System.Windows.Forms.MessageBox]::Show('当前已是最新版本。', 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+      } else {
+        Add-Log '检查更新：未找到可用版本'
+        [System.Windows.Forms.MessageBox]::Show('未找到可用版本。', 'Gemini 登录修复', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+      }
     }
+    $script:UpdateManualCheck = $false
+    $linkUpdate.Enabled = $true
     return
   }
   Complete-UpdateCheckFailure
@@ -788,6 +929,7 @@ function Start-UpdateCheckAttempt {
 
 function Start-UpdateCheck {
   $script:UpdateRetryCount = 0
+  $script:UpdateManualCheck = $false
   Start-UpdateCheckAttempt
 }
 
@@ -799,10 +941,45 @@ $updateRetryTimer = New-Object System.Windows.Forms.Timer
 $updateRetryTimer.Interval = 10000
 $updateRetryTimer.Add_Tick({ $updateRetryTimer.Stop(); try { Start-UpdateCheckAttempt } catch {} })
 
-$form.Add_Shown({
-  Update-Ui
+$linkUpdate.Add_LinkClicked({
+  if (-not $script:InitialDetectionDone) { return }
+  if ($script:Busy) { return }
+  if (-not $linkUpdate.Enabled) { return }
+  $updateRetryTimer.Stop()
+  $script:UpdateRetryCount = 0
+  $script:UpdateManualCheck = $true
+  $linkUpdate.Enabled = $false
+  if ($null -eq $script:UpdateHandle) { Start-UpdateCheckAttempt }
+})
+
+function Invoke-StartupDetection {
+  try {
+    Update-Ui -Force
+  } catch {
+    Add-Log "启动检测异常：$($_.Exception.Message)"
+  }
+  $script:InitialDetectionDone = $true
+  $timer.Start()
   if (($null -ne $script:CurrentState) -and ($script:CurrentState.Code -eq 'noinstall')) { Prompt-ManualTarget }
   Start-UpdateCheck
+}
+
+$startupTimer = New-Object System.Windows.Forms.Timer
+$startupTimer.Interval = 80
+$startupTimer.Add_Tick({
+  $startupTimer.Stop()
+  try { Invoke-StartupDetection } catch { Add-Log "启动检测异常：$($_.Exception.Message)" }
+})
+
+$form.Add_Shown({
+  $lblVersion.Text = 'Gemini 版本：正在检测…'
+  $lblProxy.Text = '系统代理：正在检测…'
+  $lblStatus.Text = '正在检测…'
+  $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
+  $btnFix.Enabled = $false
+  $btnRestore.Enabled = $false
+  [System.Windows.Forms.Application]::DoEvents()
+  $startupTimer.Start()
 })
 $form.Add_Activated({ try { Update-Ui } catch {} })
 
